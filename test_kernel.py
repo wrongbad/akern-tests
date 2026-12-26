@@ -489,6 +489,18 @@ def test_long_output_is_whole(akern, model):
     assert model.turn().results[id] == "[exit 0]\n" + "".join(f"{n}\n" for n in range(1, 30001))
 
 
+def test_screen_shows_both_ends(akern, model):
+    """All of a short output; of a long one, 500 characters of each end."""
+    agent = akern()
+    agent.type("go")
+    model.turn().call("echo one; echo two")
+    model.turn().call("printf %0600d 0; printf %0600d 0 | tr 0 1; echo; printf %0600d 0 | tr 0 2")
+    model.turn().say("ok")
+    assert agent.ends() == 0
+    assert "output one\n       two\n" in agent.out
+    assert f"output {'0' * 500}\n       … 801 more characters …\n       {'2' * 500}\n" in agent.out
+
+
 def test_binary(akern, model, tmp_path):
     (tmp_path / "x").write_bytes(b"\x7fELF\0\0\xff\xfe" * 50)
     agent = akern()
