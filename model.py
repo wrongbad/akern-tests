@@ -169,8 +169,8 @@ class Completions(Turn):
     def delta(self, finish=None, **delta):
         self.data({"choices": [{"index": 0, "delta": delta, "finish_reason": finish}]})
 
-    def think(self, text):
-        self.delta(reasoning_content=text)
+    def think(self, text, field="reasoning_content"):
+        self.delta(**{field: text})
 
     def text(self, text):
         self.delta(content=text)
@@ -236,6 +236,8 @@ class Messages(Turn):
     def wrong(self):
         waiting = set()
         for n, m in enumerate(self.body["messages"]):
+            if more := m.keys() - {"role", "content"}:
+                return f"messages.{n}.{min(more)}: Extra inputs are not permitted"
             have = {b["tool_use_id"] for b in blocks(m["content"]) if b["type"] == "tool_result"}
             if have != waiting:
                 return f"messages.{n}: tool_use ids {waiting}, but tool_result blocks for {have}"

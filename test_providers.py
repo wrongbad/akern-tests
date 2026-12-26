@@ -207,6 +207,7 @@ def test_resume_with_another_provider(akern, model):
         agent.type(provider)
         turn = model.turn()
         assert turn.chat[:2] == [("user", "hi"), ("assistant", "Hello")] and turn.heard == provider
+        turn.think("ha")
         turn.say("ok")
         assert agent.ends() == 0
 
@@ -373,6 +374,52 @@ def test_messages_request(akern, model):
     assert turn.body["cache_control"] == {"type": "ephemeral"}
     assert turn.body["thinking"]["type"] == "adaptive"
     assert turn.body["fallbacks"] == "default" and "server-side-fallback-2026-07-01" in turn.headers["anthropic-beta"]
+
+
+@openai
+@pytest.mark.parametrize("field", ["reasoning_content", "reasoning"])
+def test_reasoning_is_sent_back(akern, model, field):
+    """As its server called it: DeepSeek insists on it, and a model goes on from it."""
+    agent = akern()
+    agent.type("hi")
+    turn = model.turn()
+    turn.think("hm", field)
+    turn.think("m", field)
+    turn.call("echo out")
+    turn = model.turn()
+    turn.say("Hello")
+    assert agent.out.count("thinking") == 1
+    agent.shows("Hello")
+    agent.type("again")
+    [first, second] = [m for m in model.turn().body["messages"] if m["role"] == "assistant"]
+    assert first[field] == "hmm" and first["tool_calls"]
+    assert not {"reasoning_content", "reasoning"} & second.keys()
+
+
+@openai
+def test_reasoning_details_are_sent_back(akern, model):
+    """OpenRouter's, which may be signed or encrypted: what came in pieces is whole again, and
+    in order. An empty list goes back too: some models want that."""
+    def text(text, **more):
+        return {"type": "reasoning.text", "text": text, "index": 0, **more}
+    secret = {"type": "reasoning.encrypted", "data": "abc", "id": "r1", "index": 0}
+    agent = akern()
+    agent.type("hi")
+    turn = model.turn()
+    for piece in (text("hm", signature=None, format="x"), text("m"), text(None, signature="s1"), text("so"), secret,
+                  {**secret, "id": "r2"}, {"type": "reasoning.summary", "summary": "in "}, {"type": "reasoning.summary", "summary": "short"}, {"odd": 1}):
+        turn.delta(reasoning_details=[piece])
+    turn.call("echo out")
+    turn = model.turn()
+    turn.delta(reasoning_details=[])
+    turn.say("Hello")
+    agent.shows("Hello")
+    agent.type("again")
+    [first, second] = [m for m in model.turn().body["messages"] if m["role"] == "assistant"]
+    assert first["reasoning_details"] == [
+        text("hmm", signature="s1", format="x"), text("so"), secret, {**secret, "id": "r2"},
+        {"type": "reasoning.summary", "summary": "in short"}, {"odd": 1}]
+    assert second["reasoning_details"] == []
 
 
 @anthropic

@@ -611,6 +611,28 @@ def test_meter(akern, model):
     turn = model.turn()
     assert turn.results[a] == "[exit 0]\na\n"
     assert turn.results[b].endswith("\n[context: 1234 tokens]")
+    assert "context:" not in agent.out, "it is not done"
+
+
+def test_meter_in_a_chat(akern, model):
+    """After each reply, when resumed too: the model is to prune in time. The screen says it as well."""
+    agent = akern()
+    agent.type("hi")
+    turn = model.turn()
+    assert turn.heard == "hi"
+    turn.say("Hello", tokens=1234)
+    agent.shows("Hello\ncontext: 1234 tokens\n")
+    agent.type("again")
+    turn = model.turn()
+    assert turn.heard == "[context: 1234 tokens]\nagain"
+    turn.say("ok", tokens=1300)
+    assert agent.ends() == 0
+    agent = akern()
+    agent.type("more")
+    turn = model.turn()
+    assert turn.heard == "[context: 1300 tokens]\nmore"
+    turn.say("ok")
+    assert agent.ends() == 0
 
 
 # ---- what a command prints
@@ -623,15 +645,19 @@ def test_long_output_is_whole(akern, model):
 
 
 def test_screen_shows_both_ends(akern, model):
-    """All of a short output; of a long one, 500 characters of each end."""
+    """All of a short output; of each end of a long one, 3 lines or 200 characters,
+    whichever is less, and the file that has it all."""
     agent = akern()
     agent.type("go")
-    model.turn().call("echo one; echo two")
+    model.turn().call("seq 11 16")
     model.turn().call("printf %0600d 0; printf %0600d 0 | tr 0 1; echo; printf %0600d 0 | tr 0 2")
+    model.turn().call("seq 101 109")
     model.turn().say("ok")
     assert agent.ends() == 0
-    assert "output one\n       two\n" in agent.out
-    assert f"output {'0' * 500}\n       … 801 more characters …\n       {'2' * 500}\n" in agent.out
+    assert "output " + "\n       ".join("11 12 13 14 15 16".split()) + "\n" in agent.out
+    file = re.search("output 101\n +102\n +103\n\\.\\.\\. 13 more characters in (.*)\n +107\n +108\n +109\n", agent.out)[1]
+    assert Path(file).is_absolute() and Path(file).read_text().split() == [str(n) for n in range(101, 110)]
+    assert re.search("output 0{200}\n\\.\\.\\. 1401 more characters in .*\n +2{200}\n", agent.out)
 
 
 def test_binary(akern, model, tmp_path):
@@ -641,6 +667,16 @@ def test_binary(akern, model, tmp_path):
     [id] = model.turn().call("cat x")
     result = model.turn().results[id]
     assert "ELF" not in result and "400 bytes" in result
+
+
+def test_huge_output(akern, model):
+    """More than any context holds is not sent, nor read; the model is told where it is."""
+    agent = akern()
+    agent.type("go")
+    [id] = model.turn().call("head -c 20000000 /dev/zero | tr '\\0' a")
+    result = model.turn().results[id]
+    assert len(result) < 1000 and "20000000 bytes" in result
+    assert Path(re.search("It is in (.*)]", result)[1]).stat().st_size == 20000000
 
 
 def test_stray_byte_is_text(akern, model):
