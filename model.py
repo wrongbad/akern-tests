@@ -263,7 +263,7 @@ class Messages(Turn):
         if not self.opened:
             self.opened = True
             self.data({"type": "message_start", "message": {
-                "id": "msg_1", "type": "message", "role": "assistant", "model": self.model, "content": [],
+                "id": f"msg_{id(self)}", "type": "message", "role": "assistant", "model": self.model, "content": [],
                 "stop_reason": None, "stop_sequence": None, "usage": {"input_tokens": 0, "output_tokens": 0}}})
         self.send(f"event: {data['type']}\ndata: {json.dumps(data)}\n\n")
 
@@ -317,6 +317,7 @@ class Model:
     def __init__(self, provider="openai"):
         self.provider = provider
         self.turns: queue.Queue[Turn] = queue.Queue()
+        self.limit = None  # the tokens its context holds, if it is to say
         self.refused: list[str] = []  # why, for each request that a real server would not take
         model = self
 
@@ -325,6 +326,17 @@ class Model:
 
             def log_message(self, *args):
                 pass
+
+            def do_GET(self):
+                """What the models hold: a list, as OpenRouter has it; or one, as Anthropic does."""
+                self.close_connection = True
+                one = {"id": "test-model", "type": "model", "display_name": "", "created_at": "2026-01-01T00:00:00Z"}
+                every = {"data": [{"id": "other", "context_length": 1}, {**one, "context_length": model.limit}]}
+                body = every if self.path.split("?")[0].endswith("/models") else {**one, "max_input_tokens": model.limit}
+                self.send_response(200 if model.limit else 404)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps(body).encode())
 
             def do_POST(self):
                 self.close_connection = True
@@ -355,7 +367,8 @@ class Model:
         """What an akern needs to ask this one."""
         return {"AKERN_PROVIDER": self.provider, "AKERN_MODEL": "test-model",
                 "OPENAI_BASE_URL": self.url + "/v1", "OPENAI_API_KEY": "sk-test",
-                "ANTHROPIC_BASE_URL": self.url, "ANTHROPIC_API_KEY": "sk-test"}
+                "ANTHROPIC_BASE_URL": self.url, "ANTHROPIC_API_KEY": "sk-test",
+                "STANDIN_LIMIT": str(self.limit or "")}
 
     def turn(self, seconds=WAIT) -> Turn:
         """The next request."""

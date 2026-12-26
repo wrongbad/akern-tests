@@ -116,6 +116,37 @@ def test_bad_calls(akern, model):
     assert agent.ends() == 0
 
 
+def test_no_terminal(model, session, tmp_path):
+    """A command that asks for a password at akern's terminal fails; it does not wait for good."""
+    env = environment(model, tmp_path)
+    pid, fd = pty.fork()
+    if not pid:
+        os.chdir(tmp_path)
+        os.execvpe(AKERN[0], [*AKERN, str(session)], env)
+    try:
+        time.sleep(1.5)
+        os.write(fd, b"go\r")
+        [id] = model.turn(5).call("read -r password </dev/tty && echo typed")
+        assert model.turn(5).results[id].startswith("[exit 1]")
+    finally:
+        os.kill(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+        os.close(fd)
+
+
+def test_odd_calls(akern, model):
+    """Whatever a model asks for, it gets an answer, and can go on."""
+    agent = akern()
+    agent.type("go")
+    ids = model.turn().call({"command": "echo a", "wait": "5"}, {"command": "echo b", "wait": [1]}, {"command": ["ls"]})
+    turn = model.turn()
+    assert list(turn.results) == ids
+    turn.say("ok")
+    agent.eof()
+    model.settle()  # one may have gone on as a job
+    assert agent.exits() == 0
+
+
 def test_one_tool(akern, model):
     agent = akern()
     agent.type("go")
@@ -377,6 +408,26 @@ def test_session_from_another_akern(akern, model, session):
     assert agent.ends() == 0
 
 
+def test_context_from_another_akern(akern, model, session):
+    """What came before the last turn_start is in the context file; what came after is not."""
+    def message(role, text):
+        return {"role": role, "content": [{"type": "text", "text": text}]}
+    session.write_text("".join(json.dumps(event) + "\n" for event in [
+        {"type": "message", "source": "inbox", "run": 1, "message": message("user", "hi")},
+        {"type": "turn_start", "run": 1, "turn": 1},
+        {"type": "message", "source": "assistant", "run": 1, "turn": 1, "message": message("assistant", "Hello")},
+        {"type": "turn_end", "run": 1, "turn": 1, "stop": "end_turn"},
+    ]))
+    Path(f"{session}.d").mkdir()
+    Path(f"{session}.d/context.jsonl").write_text(json.dumps(message("user", "pruned")) + "\n")
+    agent = akern()
+    agent.type("again")
+    turn = model.turn()
+    assert turn.chat == [("user", "pruned"), ("assistant", "Hello"), ("user", "again")]
+    turn.say("ok")
+    assert agent.ends() == 0
+
+
 # ---- failures
 
 def test_failed_run_exits_1(akern, model):
@@ -389,20 +440,6 @@ def test_failed_run_exits_1(akern, model):
     agent.type("again")
     model.turn().say("ok")
     assert agent.ends() == 0, "that was another run"
-
-
-def test_failure_keeps_what_was_typed(akern, model):
-    agent = akern()
-    agent.type("one")
-    model.turn().say("ok")
-    agent.type("two")
-    model.turn().error(401, "Incorrect API key")
-    agent.shows("Incorrect API key")
-    model.quiet(2)
-    agent.type("three")
-    turn = model.turn()
-    assert [text for _, text in turn.chat] == ["one", "ok", "two", "three"]
-    turn.say("ok")
 
 
 def test_no_such_provider(akern):
@@ -454,13 +491,22 @@ def test_context_not_json(akern, model):
     turn = model.turn()
     turn.call(edit(turn.context, "open(p,'a').write('{oops'+chr(10))"))
     turn = model.turn()
-    assert turn.chat[0] == ("user", "one") and ("user", "two") in turn.chat
+    assert turn.chat[:-1] == [("user", "one"), ("assistant", "ok"), ("user", "two")]
+    assert "{oops" in went_back(turn, "")
     turn.say("ok")
     assert agent.ends() == 0
 
 
-def test_too_much_output(akern, model):
-    """What the model cannot take does not end the session."""
+def went_back(turn, reason) -> str:
+    """The one thing the model is told when its turn failed; returns what failed."""
+    assert turn.heard.startswith("[your next turn failed: ") and reason in turn.heard
+    assert turn.heard.count("your next turn failed") == 1, "it is told once"
+    return Path(re.search(r"/\S+context\.jsonl\.failed", turn.heard)[0]).read_text()
+
+
+def test_failed_turn_goes_back(akern, model):
+    """To the context after the last turn that did not fail, as it was: nothing of what
+    failed is in it, not even made short. The model is told why, and where that is."""
     agent = akern()
     agent.type("one")
     model.turn().say("ok")
@@ -468,22 +514,93 @@ def test_too_much_output(akern, model):
     [id] = model.turn().call("seq 20000")
     model.turn().error(400, "maximum context length exceeded")
     turn = model.turn()
-    assert len(turn.results[id]) < 10_000 and "maximum context length" in turn.heard
-    assert ("user", "two") in turn.chat, "what was typed is lost"
+    assert turn.chat[:-1] == [("user", "one"), ("assistant", "ok"), ("user", "two")]
+    assert turn.results == {id: "[interrupted: its result is not here]"}
+    assert "19999" in went_back(turn, "maximum context length exceeded")
     turn.say("ok")
     assert agent.ends() == 0
 
 
-def test_typed_too_much(akern, model):
-    """A message too long to send: the model gets its beginning, and hears why."""
+def test_any_failure_goes_back(akern, model):
+    """Whatever the reason. What was typed is with what failed."""
     agent = akern()
     agent.type("one")
     model.turn().say("ok")
-    agent.type("please read this: " + "x" * 50_000)
-    model.turn().error(400, "maximum context length exceeded")
+    agent.type("two")
+    model.turn().error(401, "Incorrect API key")
     turn = model.turn()
-    assert "please read this: xxx" in turn.heard and "maximum context length" in turn.heard
-    assert len(turn.heard) < 10_000
+    assert turn.chat[:-1] == [("user", "one"), ("assistant", "ok")]
+    assert "two" in went_back(turn, "Incorrect API key")
+    turn.say("ok")
+    assert agent.ends() == 0
+
+
+def test_goes_back_once(akern, model):
+    """A second failure in a row ends the run; after a turn that does not fail, it can again."""
+    agent = akern()
+    agent.type("one")
+    model.turn().say("ok")
+    agent.type("two")
+    model.turn().error(401, "Incorrect API key")
+    model.turn().error(401, "Incorrect API key")
+    model.quiet(1)
+    agent.type("three")
+    turn = model.turn()
+    assert turn.chat[:2] == [("user", "one"), ("assistant", "ok")] and turn.heard.endswith("]\nthree")
+    turn.say("better")
+    agent.type("four")
+    model.turn().error(400, "no")
+    turn = model.turn()
+    assert ("user", "three") in turn.chat and "four" in went_back(turn, "no")
+    turn.error(400, "no")
+    assert agent.ends() == 1
+
+
+def test_goes_back_when_resumed(akern, model):
+    agent = akern()
+    agent.type("one")
+    model.turn().say("ok")
+    assert agent.ends() == 0
+    agent = akern()
+    agent.type("two")
+    model.turn().error(400, "no")
+    turn = model.turn()
+    assert turn.chat[:-1] == [("user", "one"), ("assistant", "ok")] and "two" in went_back(turn, "no")
+    turn.say("ok")
+    assert agent.ends() == 0
+
+
+def test_result_edited_away(akern, model):
+    """An edit that a provider refuses is a turn that fails, like any other."""
+    agent = akern()
+    agent.type("go")
+    [first] = model.turn().call("echo out")
+    turn = model.turn()
+    [second] = turn.call(edit(turn.context, "L=open(p).readlines(); del L[2]; open(p,'w').writelines(L)"))
+    turn = model.turn()
+    assert model.refused.pop(), "the server refuses it"
+    went_back(turn, first)
+    assert turn.results[first] == "[exit 0]\nout\n" and turn.results[second].startswith("[interrupted")
+    turn.say("ok")
+    assert agent.ends() == 0
+
+
+def test_killed_in_a_call(akern, model):
+    """Resumed, it does not go on by itself; its calls are answered, and stay so."""
+    agent = akern()
+    agent.type("go")
+    ids = model.turn().call("sleep 5", "sleep 6")
+    time.sleep(0.5)
+    agent.signal(signal.SIGKILL)
+    agent.exits()
+    for text in "hi", "again":
+        agent = akern()
+        model.quiet(1)
+        agent.type(text)
+        turn = model.turn()
+        assert turn.heard == text and turn.results == dict.fromkeys(ids, "[interrupted: its result is not here]")
+        turn.say("ok")
+        assert agent.ends() == 0
 
 
 def test_meter(akern, model):

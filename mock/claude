@@ -120,8 +120,10 @@ def answered(id, answer):
 connect()
 for line in sys.stdin:
     line = json.loads(line)
-    if line["type"] == "control_request":  # initialize
-        out(type="control_response", response={"subtype": "success", "request_id": line["request_id"], "response": {}})
+    if line["type"] == "control_request":  # initialize, or get_context_usage
+        limit = os.environ.get("STANDIN_LIMIT")
+        about = {"rawMaxTokens": int(limit)} if limit and line["request"]["subtype"] == "get_context_usage" else {}
+        out(type="control_response", response={"subtype": "success", "request_id": line["request_id"], "response": about})
     elif line["type"] == "control_response":
         requests[line["response"]["request_id"]](line["response"]["response"]["mcp_response"].get("result"))
     elif line["type"] == "assistant":

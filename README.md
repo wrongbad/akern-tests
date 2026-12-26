@@ -5,7 +5,7 @@ The tests of akern, the same for every version of it, whatever it is written in:
 [akern-bash](https://github.com/wrongbad/akern-bash) both pass them.
 
 ```bash
-AKERN=path/to/akern uv run pytest      # the command to test; akern, if unset
+AKERN=path/to/akern uv run pytest      # the command to test: it must be set
 ```
 
 It needs [uv](https://docs.astral.sh/uv/), but no key and no network, and takes

@@ -21,9 +21,15 @@ import pytest
 from model import WAIT, Model
 
 HERE = Path(__file__).resolve().parent
-AKERN = shlex.split(os.environ.get("AKERN", "akern"))  # the command to test
+if not os.environ.get("AKERN"):  # one on the PATH may not be the one you mean
+    raise pytest.UsageError("AKERN is not set: the command to test, as in AKERN=path/to/akern")
+AKERN = shlex.split(os.environ["AKERN"])
 if "/" in AKERN[0]:
     AKERN[0] = str(Path(AKERN[0]).absolute())  # each test runs in a directory of its own
+
+
+def pytest_report_header():
+    return f"akern: {shlex.join(AKERN)}"
 
 
 def until(condition, seconds=WAIT, why=""):
