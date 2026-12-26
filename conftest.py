@@ -40,7 +40,7 @@ def environment(model, dir, **env) -> dict[str, str]:
     ours = {k: v for k, v in os.environ.items() if not k.startswith(("AKERN", "OPENAI", "ANTHROPIC", "CLAUDE"))}
     (dir / "tmp").mkdir(exist_ok=True)
     return {**ours, **model.env, "AKERN_SHELL": "bash", "NO_COLOR": "1", "TMPDIR": str(dir / "tmp"),
-            "PATH": f"{HERE / 'bin'}:{os.environ['PATH']}", **env}  # bin: a stand-in for claude
+            "PATH": f"{HERE / 'mock'}:{os.environ['PATH']}", **env}  # mock: a stand-in for claude
 
 
 class Akern:

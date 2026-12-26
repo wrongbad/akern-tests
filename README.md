@@ -33,7 +33,7 @@ would need to know what an akern is made of, it does not belong here.
 | [`test_kernel.py`](test_kernel.py) | what does not depend on the provider: typing, calls, jobs, aborts, signals, resuming, the context. `AKERN_PROVIDER` picks the one it goes through (`openai` if unset) |
 | [`test_providers.py`](test_providers.py) | each provider: `openai`, `anthropic`, `claude` |
 | [`model.py`](model.py) | the model: a server that speaks Chat Completions and Anthropic's Messages, and refuses, as the real ones do, a call left without a result, or thinking whose conversation was changed |
-| [`bin/claude`](bin/claude) | a stand-in for Claude Code's command line, which asks that server |
+| [`mock/claude`](mock/claude) | a stand-in for Claude Code's command line, which asks that server |
 | [`conftest.py`](conftest.py) | akern, run as a person would |
 
 ## What an akern is, to be tested
