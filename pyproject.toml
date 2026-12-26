@@ -1,0 +1,12 @@
+[project]
+name = "akern-tests"
+version = "0.1.0"
+description = "akern's tests: from outside, the same for every akern"
+requires-python = ">=3.12"
+dependencies = ["pytest>=8", "pytest-xdist>=3"]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+addopts = "-n auto"
