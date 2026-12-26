@@ -9,6 +9,7 @@ import signal
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 import pytest
 
@@ -344,6 +345,21 @@ def test_session_is_every_event(akern, model, session):
     assert [e["reason"] for e in events if e["type"] == "run_end"] == ["done"]
 
 
+def test_session_has_the_system_prompt(akern, model, session, tmp_path):
+    """As the model is sent it; made afresh each time akern starts."""
+    for note in "Use tabs.", "Use spaces.":
+        (tmp_path / "AGENTS.md").write_text(note)
+        agent = akern()
+        agent.type("hi")
+        turn = model.turn()
+        assert note in turn.system
+        turn.say("ok")
+        assert agent.ends() == 0
+        events = [json.loads(line) for line in session.read_text().splitlines()]
+        assert [e["content"].strip() for e in events if e["type"] == "system"][-1] == turn.system.strip()
+    assert [e["type"] for e in events].count("system") == 2
+
+
 def test_session_from_another_akern(akern, model, session):
     """One goes on from its messages; what it does not know, it leaves."""
     session.write_text("".join(json.dumps(event) + "\n" for event in [
@@ -552,9 +568,22 @@ def test_subagent(akern, model):
 
 
 def test_prompt_says_how_to_run_a_subagent(akern, model):
-    agent = akern()
-    agent.type("go")
+    """And how to go on with one."""
+    akern().type("go")
     turn = model.turn()
-    command = re.search(r"`echo \"a task\" \| ([^`]+)`", turn.system)[1]
-    turn.call(f"echo 'your task' | {command}")
-    assert model.turn().chat == [("user", "your task")]
+    [start, more] = re.findall(r"`(echo .+?)`", turn.system)
+    [id] = turn.call(start)
+    turn = model.turn()
+    assert turn.chat == [("user", "a task")]
+    turn.say("done")
+    turn = model.turn()
+    path = re.search(r"session (.+)", turn.results[id])[1]
+    turn.call(more.replace("SESSION", path))
+    assert model.turn().chat == [("user", "a task"), ("assistant", "done"), ("user", "more")]
+
+
+def test_prompt_names_the_readme(akern, model):
+    """Where the model reads how to change what it runs in."""
+    akern().type("go")
+    readme = re.search(r"Agent harness: (.+)", model.turn().system)[1]
+    assert Path(readme).is_absolute() and Path(readme).read_text().startswith("# akern")
