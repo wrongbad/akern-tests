@@ -43,10 +43,28 @@ def until(condition, seconds=WAIT, why=""):
 
 def environment(model, dir, **env) -> dict[str, str]:
     """What an akern runs in: nothing of ours that would steer it."""
-    ours = {k: v for k, v in os.environ.items() if not k.startswith(("AKERN", "OPENAI", "ANTHROPIC", "CLAUDE"))}
+    ours = {k: v for k, v in os.environ.items() if not k.startswith(("AKERN", "OPENAI", "ANTHROPIC"))}
     (dir / "tmp").mkdir(exist_ok=True)
-    return {**ours, **model.env, "AKERN_SHELL": "bash", "NO_COLOR": "1", "TMPDIR": str(dir / "tmp"),
-            "PATH": f"{HERE / 'mock'}:{os.environ['PATH']}", **env}  # mock: a stand-in for claude
+    config = dir / "akern-proxy" / "config.toml"
+    config.parent.mkdir(exist_ok=True)
+    config.write_text(f"""
+[connections.chat]
+protocol = "chat"
+base_url = "{model.url}/v1"
+api_key = "sk-test"
+key_url = "{model.url}/v1"
+[connections.local]
+protocol = "chat"
+base_url = "{model.url}/v1"
+auth = "none"
+[connections.anthropic]
+protocol = "anthropic"
+base_url = "{model.url}"
+key_url = "{model.url}"
+api_key = "sk-test"
+""")
+    config.chmod(0o600)
+    return {**ours, **model.env, "XDG_CONFIG_HOME": str(dir), "AKERN_SHELL": "bash", "NO_COLOR": "1", "TMPDIR": str(dir / "tmp"), **env}
 
 
 class Akern:

@@ -2,35 +2,25 @@
 
 import base64
 import json
-import os
-import signal
 import time
 
 import pytest
 
 from conftest import until
-from test_kernel import edit, went_back
+from test_kernel import edit, job_details, went_back
 
 # a red dot
 PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC")
 
-each = pytest.mark.parametrize("model", ["openai", "anthropic", "claude"], indirect=True)
-apis = pytest.mark.parametrize("model", ["openai", "anthropic"], indirect=True)  # asked by akern itself
+each = pytest.mark.parametrize("model", ["openai", "anthropic"], indirect=True)
 openai = pytest.mark.parametrize("model", ["openai"], indirect=True)
 anthropic = pytest.mark.parametrize("model", ["anthropic"], indirect=True)
-claude = pytest.mark.parametrize("model", ["claude"], indirect=True)
 
 
 def without(value, key):
     if isinstance(value, dict):
         return {k: without(v, key) for k, v in value.items() if k != key}
     return [without(v, key) for v in value] if isinstance(value, list) else value
-
-
-def claudes(tmp_path) -> int:
-    """How many claudes have been started: the stand-in says."""
-    log = tmp_path / "claudes"
-    return len(log.read_text().splitlines()) if log.exists() else 0
 
 
 # ---- every provider
@@ -102,7 +92,7 @@ def test_interrupt(akern, model):
 
 
 @each
-def test_steer(akern, model):
+def test_steer(akern, model, session):
     """What is typed while calls run is heard with their results."""
     agent = akern()
     agent.type("go")
@@ -110,10 +100,11 @@ def test_steer(akern, model):
     time.sleep(0.5)
     agent.type("and also")
     turn = model.turn()
-    assert turn.results[id].startswith("[a job now") and turn.heard == "and also"
+    job_details(session, turn, id)
+    assert turn.heard == "and also"
     turn.say("sure")
     turn = model.turn()
-    assert turn.heard == f"[the job {id} has ended] [exit 0]\nslow\n"
+    assert id in turn.heard and turn.heard.endswith("[exit 0]\nslow\n")
     turn.say("ok")
     assert agent.ends() == 0
 
@@ -185,7 +176,7 @@ def test_resume_with_other_settings(akern, model):
     turn.call("echo out")
     model.turn().say("Hello")
     assert agent.ends() == 0
-    agent = akern(AKERN_MODEL="other", AKERN_EFFORT="low")
+    agent = akern(AKERN_MODEL=model.env["AKERN_MODEL"].replace("test-model", "other"), AKERN_EFFORT="low")
     agent.type("again")
     turn = model.turn()
     assert turn.model == "other" and turn.effort == "low"
@@ -195,15 +186,15 @@ def test_resume_with_other_settings(akern, model):
 
 
 def test_resume_with_another_provider(akern, model):
-    agent = akern(AKERN_PROVIDER="anthropic")
+    agent = akern(AKERN_MODEL="anthropic/test-model")
     agent.type("hi")
     turn = model.turn()
     turn.think("hmm")
     turn.call("echo out")
     model.turn().say("Hello")
     assert agent.ends() == 0
-    for provider in "openai", "claude", "anthropic":
-        agent = akern(AKERN_PROVIDER=provider)
+    for provider in "chat", "anthropic":
+        agent = akern(AKERN_MODEL=f"{provider}/test-model")
         agent.type(provider)
         turn = model.turn()
         assert turn.chat[:2] == [("user", "hi"), ("assistant", "Hello")] and turn.heard == provider
@@ -229,7 +220,7 @@ def test_cache_holds(akern, model, tmp_path):
     def told():
         return without([turn.body.get("system"), turn.body["tools"], *turn.body["messages"]], "cache_control")
     (tmp_path / "dot.png").write_bytes(PNG)
-    agent = akern(STANDIN_LOG=str(tmp_path / "claudes"))
+    agent = akern()
     agent.type("go")
     turn = model.turn()
     for reply in (
@@ -237,15 +228,13 @@ def test_cache_holds(akern, model, tmp_path):
         lambda: turn.call("cat dot.png", "exit 3", "printf 'a\\0b'", tokens=2000),
         lambda: turn.call({"command": "sleep 1; echo late", "wait": 0}, tokens=3000),
         lambda: turn.say("waiting"),  # for the job
-        lambda: (turn.call("sleep 30"), agent.shows("bash sleep 30"), agent.type("steer")),
+        lambda: (turn.call("sleep 30"), agent.shows("sleep 30"), agent.type("steer")),
         lambda: (turn.say("fine"), agent.shows("fine"), agent.type("more")),
     ):
         before = told()
         reply()
         turn = model.turn()
         assert told()[:len(before)] == before
-    if model.provider == "claude":
-        assert claudes(tmp_path) == 1, "a new one has no cache"
 
 
 @each
@@ -275,9 +264,9 @@ def test_cut_short(akern, model):
     assert agent.ends() == 0
 
 
-# ---- asked by akern itself: it is up to akern to try again
+# ---- it is up to akern to try again
 
-@apis
+@each
 @pytest.mark.parametrize("status", [429, 503])
 def test_busy(akern, model, status):
     agent = akern()
@@ -291,7 +280,7 @@ def test_busy(akern, model, status):
     assert "error" not in agent.out
 
 
-@apis
+@each
 def test_busy_in_the_stream(akern, model):
     """Before it has said anything, that is; after that, it is an error."""
     agent = akern()
@@ -307,7 +296,7 @@ def test_busy_in_the_stream(akern, model):
     assert agent.ends() == 1
 
 
-@apis
+@each
 def test_stop_while_it_waits(akern, model):
     """Between tries it still listens."""
     agent = akern()
@@ -335,7 +324,7 @@ def test_no_server(akern, model):
 @openai
 def test_no_key(akern, model):
     """A local server needs none."""
-    agent = akern(OPENAI_API_KEY="")
+    agent = akern(AKERN_MODEL="local/test-model")
     agent.type("hi")
     model.turn(3).say("ok")
     assert agent.ends() == 0
@@ -367,7 +356,7 @@ def test_stream_as_other_servers_write_it(akern, model):
 def test_messages_request(akern, model):
     """The prompt is cached; a refusal goes to another model; and the default is
     a model that is current."""
-    agent = akern(AKERN_MODEL="")
+    agent = akern(AKERN_MODEL="anthropic/")
     agent.type("hi")
     turn = model.turn()
     assert turn.model.startswith("claude-opus-")
@@ -432,58 +421,3 @@ def test_thinking_is_sent_back(akern, model):
     [said] = [m for m in model.turn().body["messages"] if m["role"] == "assistant"]
     assert said["content"][0]["type"] == "thinking" and said["content"][0]["thinking"] == "hmm"
     assert said["content"][0]["signature"]
-
-
-@claude
-def test_one_claude(akern, model, tmp_path):
-    """One is kept between turns, so its prompt cache is; its thinking too. It
-    ends with akern."""
-    agent = akern(STANDIN_LOG=str(tmp_path / "claudes"))
-    agent.type("hi")
-    turn = model.turn()
-    turn.think("hmm")
-    turn.call("echo out")
-    model.turn().say("Hello")
-    agent.shows("Hello")
-    agent.type("again")
-    turn = model.turn()
-    assert "hmm" in json.dumps(turn.body["messages"])
-    turn.say("ok")
-    agent.shows("ok")
-    assert claudes(tmp_path) == 1
-    [pid] = map(int, (tmp_path / "claudes").read_text().split())
-    assert agent.ends() == 0
-    until(lambda: gone(pid), 3, "claude still runs")
-
-
-@claude
-def test_claude_ends_when_akern_is_killed(akern, model, tmp_path):
-    agent = akern(STANDIN_LOG=str(tmp_path / "claudes"))
-    agent.type("hi")
-    model.turn().call("sleep 5")
-    [pid] = map(int, (tmp_path / "claudes").read_text().split())
-    agent.signal(signal.SIGTERM)
-    agent.exits(5)
-    until(lambda: gone(pid), 3, "claude still runs")
-
-
-@claude
-def test_no_claude(akern, tmp_path):
-    """It says what is missing."""
-    (bin := tmp_path / "bin").mkdir()
-    for dir in os.environ["PATH"].split(":"):
-        for file in os.scandir(dir) if os.path.isdir(dir) else []:
-            if file.name != "claude" and not (bin / file.name).exists():
-                (bin / file.name).symlink_to(file.path)
-    agent = akern(PATH=str(bin))
-    agent.type("hi")
-    agent.shows("claude is not on")
-    assert agent.ends() == 1
-
-
-def gone(pid) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return True
-    return False

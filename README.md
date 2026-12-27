@@ -1,8 +1,6 @@
 # akern-tests
 
-The tests of akern, the same for every version of it, whatever it is written in:
-[akern-python](https://github.com/wrongbad/akern-python) and
-[akern-bash](https://github.com/wrongbad/akern-bash) both pass them.
+Black-box tests for akern implementations using Responses items and provider-prefixed models.
 
 ```bash
 AKERN=path/to/akern uv run pytest      # the command to test: it must be set
@@ -31,16 +29,15 @@ would need to know what an akern is made of, it does not belong here.
 | | |
 |---|---|
 | [`test_kernel.py`](test_kernel.py) | what does not depend on the provider: typing, calls, jobs, aborts, signals, resuming, the context. `AKERN_PROVIDER` picks the one it goes through (`openai` if unset) |
-| [`test_providers.py`](test_providers.py) | each provider: `openai`, `anthropic`, `claude` |
+| [`test_providers.py`](test_providers.py) | each provider: `openai`, `anthropic` |
 | [`model.py`](model.py) | the model: a server that speaks Chat Completions and Anthropic's Messages, and refuses, as the real ones do, a call left without a result, or thinking whose conversation was changed |
-| [`mock/claude`](mock/claude) | a stand-in for Claude Code's command line, which asks that server |
 | [`conftest.py`](conftest.py) | akern, run as a person would |
 
 ## What an akern is, to be tested
 
 - `akern [SESSION]`: types come in on stdin, a line at a time; `{` starts a
   command: `send` (`"when":"now"` interrupts) or `abort` (`"jobs":true`).
-- `AKERN_PROVIDER`, `AKERN_MODEL`, `AKERN_EFFORT` and `AKERN_SHELL` say the
+- `AKERN_BASE_URL`, `AKERN_MODEL`, `AKERN_EFFORT` and `AKERN_SHELL` say the
   rest. The tests set `AKERN_SHELL=bash`, as that is what their commands are
   written for.
 - `SESSION` holds every event, one JSON object per line, and

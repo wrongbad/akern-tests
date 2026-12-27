@@ -19,7 +19,6 @@ from collections import namedtuple
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 WAIT = 15  # seconds for what should happen
-MCP = "mcp__akern__"  # what Claude Code puts before the name of akern's tools
 
 Said = namedtuple("Said", "role text calls results images")  # one message: calls and results by id
 
@@ -195,13 +194,12 @@ class Completions(Turn):
 
 
 class Messages(Turn):
-    """Anthropic's Messages: asked by akern, or by the claude it runs."""
+    """Anthropic's Messages."""
 
     def __init__(self, handler, body):
         super().__init__(handler, body)
         self.opened = False
         self.blocks, self.last = 0, None  # how many there are, and the last one's type, while it is open
-        self.prefix = MCP if any(t.get("name", "").startswith(MCP) for t in body.get("tools", [])) else ""
 
     @property
     def key(self):
@@ -217,7 +215,7 @@ class Messages(Turn):
 
     @property
     def tools(self):
-        return {t["name"].removeprefix(self.prefix): (t["description"], t["input_schema"]) for t in self.body["tools"]}
+        return {t["name"]: (t["description"], t["input_schema"]) for t in self.body["tools"]}
 
     @property
     def messages(self):
@@ -304,7 +302,7 @@ class Messages(Turn):
         calls = inputs(commands, ids)
         for id, input in calls:
             args = json.dumps(input)
-            self.block("tool_use", id=id, name=self.prefix + name, input={})
+            self.block("tool_use", id=id, name=name, input={})
             self.delta("input_json_delta", partial_json=args[:5])
             self.delta("input_json_delta", partial_json=args[5:])
         self.end("tool_use", tokens)
@@ -367,10 +365,7 @@ class Model:
     @property
     def env(self) -> dict[str, str]:
         """What an akern needs to ask this one."""
-        return {"AKERN_PROVIDER": self.provider, "AKERN_MODEL": "test-model",
-                "OPENAI_BASE_URL": self.url + "/v1", "OPENAI_API_KEY": "sk-test",
-                "ANTHROPIC_BASE_URL": self.url, "ANTHROPIC_API_KEY": "sk-test",
-                "STANDIN_LIMIT": str(self.limit or "")}
+        return {"AKERN_MODEL": ("chat" if self.provider == "openai" else self.provider) + "/test-model"}
 
     def turn(self, seconds=WAIT) -> Turn:
         """The next request."""

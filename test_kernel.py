@@ -87,7 +87,7 @@ def test_line_editing(model, session, tmp_path):
 def test_help(tmp_path):
     out = subprocess.run([*AKERN, "--help"], cwd=tmp_path, capture_output=True, text=True, timeout=5, stdin=subprocess.DEVNULL)
     assert out.returncode == 0 and not list(tmp_path.iterdir())
-    for name in "AKERN_PROVIDER", "AKERN_MODEL", "AKERN_EFFORT", "AKERN_SHELL":
+    for name in "AKERN_BASE_URL", "AKERN_MODEL", "AKERN_EFFORT", "AKERN_SHELL":
         assert name in out.stdout
 
 
@@ -172,37 +172,69 @@ def test_calls_have_the_settings(akern, model):
     agent = akern(AKERN_EFFORT="low")
     agent.type("go")
     [id] = model.turn().call("echo $AKERN_MODEL $AKERN_EFFORT $AKERN_SHELL")
-    assert model.turn().results[id] == "[exit 0]\ntest-model low bash\n"
+    assert model.turn().results[id] == f"[exit 0]\n{model.env['AKERN_MODEL']} low bash\n"
 
 
 # ---- jobs
 
-def test_job(akern, model):
+def job_details(session, turn, call):
+    """Check the notice against the actual command, independent of its wording."""
+    events = (json.loads(line) for line in session.read_text().split("\n") if line)
+    pid = next(e["pid"] for e in events if e["type"] == "tool_start" and e["call"] == call)
+    output = Path(f"{session}.d/calls/{call}.out")
+    note = turn.results[call]
+    assert output.is_file() and str(output) in note
+    assert re.search(rf"(?<!\d){pid}(?!\d)", note.replace(str(output), ""))
+    return output, pid
+
+
+def test_job(akern, model, session):
     agent = akern()
     agent.type("go")
     [id] = model.turn().call({"command": "sleep 1.5; echo late", "wait": 0})
     turn = model.turn(1.4)
-    assert turn.results[id].startswith("[a job now")
+    job_details(session, turn, id)
     turn.say("waiting")
     agent.eof()
     turn = model.turn()
-    assert turn.heard == f"[the job {id} has ended] [exit 0]\nlate\n", "its result wakes the model, after eof too"
+    assert id in turn.heard and turn.heard.endswith("[exit 0]\nlate\n"), "its result wakes the model, after eof too"
     turn.say("ok")
     assert agent.exits() == 0
 
 
-def test_job_output_file(akern, model):
+def test_deadline_only_closes_its_own_call(akern, model, session, tmp_path):
+    agent = akern()
+    agent.type("go")
+    slow, other = model.turn().call(
+        {"command": "until test -e release; do sleep .05; done; echo late", "wait": 0},
+        "until test -e ready; do sleep .05; done; echo first",
+    )
+    until(lambda: any(json.loads(line)["type"] == "job" for line in session.read_text().splitlines()))
+    (tmp_path / "ready").touch()
+    turn = model.turn()
+    assert list(turn.results) == [slow, other]
+    job_details(session, turn, slow)
+    assert turn.results[other] == "[exit 0]\nfirst\n"
+    (tmp_path / "release").touch()
+    turn.say("ok")
+    turn = model.turn()
+    assert slow in turn.heard and turn.heard.endswith("late\n")
+    turn.say("done")
+    assert agent.ends() == 0
+
+
+def test_job_output_file(akern, model, session):
     """The note says where its output goes, to look at meanwhile."""
     agent = akern()
     agent.type("go")
     [id] = model.turn().call({"command": "echo early; sleep 3", "wait": 0.5})
     turn = model.turn()
-    path = re.search(r"/\S+\.out", turn.results[id])[0]
-    [id] = turn.call(f"cat {shlex.quote(path)}")
+    path, _ = job_details(session, turn, id)
+    [id] = turn.call(f"cat {shlex.quote(str(path))}")
     assert model.turn().results[id] == "[exit 0]\nearly\n"
 
 
-def test_message_makes_jobs(akern, model):
+def test_message_makes_jobs(akern, model, session):
     """A message never waits for a call: what still runs goes on as a job."""
     agent = akern()
     agent.type("go")
@@ -212,16 +244,17 @@ def test_message_makes_jobs(akern, model):
     agent.type("how is it going?")
     turn = model.turn()
     assert time.monotonic() - t0 < 1, "the message waited"
-    assert turn.results[slow].startswith("[a job now") and turn.results[fast] == "[exit 0]\nfast\n"
+    job_details(session, turn, slow)
+    assert turn.results[fast] == "[exit 0]\nfast\n"
     assert turn.heard == "how is it going?"
     turn.say("fine")
     turn = model.turn()
-    assert turn.heard == f"[the job {slow} has ended] [exit 0]\nslow\n"
+    assert slow in turn.heard and turn.heard.endswith("[exit 0]\nslow\n")
     turn.say("ok")
     assert agent.ends() == 0
 
 
-def test_stop_a_job(akern, model, nap):
+def test_stop_a_job(akern, model, session, nap):
     """Its note gives its process group, so the model can stop all of it, with a
     command like any other."""
     agent = akern()
@@ -229,10 +262,11 @@ def test_stop_a_job(akern, model, nap):
     [id] = model.turn().call({"command": f"({nap.command} & wait) & wait", "wait": 0})
     turn = model.turn()
     until(lambda: nap.runs, why="the job did not start")
-    kill = re.search(r"kill -- -\d+", turn.results[id])[0]
-    turn.call(kill)
+    _, pid = job_details(session, turn, id)
+    turn.call(f"kill -- -{pid}")
     until(lambda: not nap.runs, 5, "it still runs")
-    assert f"[the job {id} has ended] [exit 143]" in model.settle()
+    heard = model.settle()
+    assert id in heard and "[exit 143]" in heard
     assert agent.ends() == 0
 
 
@@ -283,6 +317,21 @@ def test_abort_leaves_jobs(akern, model, nap):
     until(lambda: not nap.runs, 5, "it still runs")
     model.quiet()
     assert agent.ends() == 0
+
+
+def test_exit_with_job(akern, model, nap):
+    """Exiting while idle stops remaining jobs without starting another run."""
+    agent = akern()
+    agent.type("go")
+    model.turn().call({"command": nap.command, "wait": 0})
+    model.turn().say("waiting")
+    agent.shows("waiting")
+    until(lambda: nap.runs)
+    agent.type({"type": "exit"})
+    assert agent.exits() == 0
+    until(lambda: not nap.runs)
+    assert "Traceback" not in agent.out
+    model.quiet(0.2)
 
 
 def test_abort_is_thorough(akern, model, nap):
@@ -368,10 +417,11 @@ def test_session_is_every_event(akern, model, session):
     assert [k for k in kinds if k in ("send", "run_start", "message", "tool_start", "block", "run_end", "exit")] == [
         "send", "run_start", "message", "message", "tool_start", "block", "message", "message", "run_end", "exit"]
     said = [e["message"] for e in events if e["type"] == "message"]
-    assert [m["role"] for m in said] == ["user", "assistant", "user", "assistant"]
-    assert said[0]["content"] == [{"type": "text", "text": "hi"}]
-    assert said[1]["content"] == [{"type": "tool_use", "id": id, "name": "shell", "input": {"command": "echo out"}}]
-    assert said[2]["content"][0]["tool_use_id"] == id
+    assert [m["type"] for m in said] == ["message", "function_call", "function_call_output", "message"]
+    assert said[0]["role"] == "user" and said[0]["content"] == [{"type": "input_text", "text": "hi"}]
+    assert said[1]["call_id"] == said[2]["call_id"] == id and said[1]["name"] == "shell"
+    assert json.loads(said[1]["arguments"]) == {"command": "echo out"}
+    assert said[3]["role"] == "assistant"
     assert [e for e in events if e["type"] == "turn_end"][-1]["usage"]["input"] == 1234
     assert [e["reason"] for e in events if e["type"] == "run_end"] == ["done"]
 
@@ -443,7 +493,7 @@ def test_failed_run_exits_1(akern, model):
 
 
 def test_no_such_provider(akern):
-    agent = akern(AKERN_PROVIDER="nosuch")
+    agent = akern(AKERN_MODEL="nosuch/model")
     agent.type("hi")
     agent.shows("nosuch")
     agent.shows("error")
